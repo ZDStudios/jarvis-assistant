@@ -29,10 +29,11 @@ class SpeechError(Exception):
 class UtteranceDetector:
     """Simple volume based detector for where a spoken sentence starts and ends."""
 
-    def __init__(self, threshold=0.012, silence_s=1.0, max_s=25.0):
+    def __init__(self, threshold=0.012, silence_s=1.0, max_s=25.0, min_voiced=3):
         self.threshold = threshold
         self.silence_blocks = int(silence_s * 10)
         self.max_blocks = int(max_s * 10)
+        self.min_voiced = min_voiced  # loud blocks needed, so clicks are ignored
         self.noise = 0.0
         self.reset()
 
@@ -63,7 +64,7 @@ class UtteranceDetector:
         else:
             self.quiet += 1
         if self.quiet >= self.silence_blocks or len(self.blocks) >= self.max_blocks:
-            audio = np.concatenate(self.blocks) if self.voiced >= 3 else None
+            audio = np.concatenate(self.blocks) if self.voiced >= self.min_voiced else None
             self.reset()
             return audio
         return None
@@ -107,7 +108,8 @@ def record_once(threshold, stop, finish, start_timeout=8.0, on_level=lambda leve
 
 def listen_forever(threshold, stop, muted):
     """Wake word mode: yield every utterance until stopped."""
-    detector = UtteranceDetector(threshold)
+    # a short pause ends a sentence, and a quick "Jarvis" is long enough to count
+    detector = UtteranceDetector(threshold, silence_s=0.7, min_voiced=2)
     stream = _open_microphone()
     try:
         while not stop.is_set():
@@ -282,6 +284,27 @@ def whole_samples(chunks):
             yield data[:cut]
 
 
+def chime(rate=CLOUD_RATE) -> bytes:
+    """The "do-do" that means "I'm listening": two quick rising, shimmering notes."""
+    def note(frequency, seconds, level):
+        t = np.arange(int(rate * seconds)) / rate
+        rise = frequency * (1 + 0.025 * np.minimum(t / 0.05, 1))  # slight upward bend
+        phase = 2 * np.pi * np.cumsum(rise) / rate
+        tone = (np.sin(phase) + 0.35 * np.sin(2 * phase) + 0.2 * np.sin(3.01 * phase)
+                + 0.15 * np.sin(1.006 * phase))
+        shape = np.minimum(t / 0.006, 1) * np.exp(-t * 4.5 / seconds) \
+            * np.minimum((seconds - t) / 0.012, 1)
+        return tone * shape * level
+
+    sound = np.concatenate([note(587.33, 0.11, 0.8), np.zeros(int(rate * 0.025)),
+                            note(880.0, 0.24, 1.0)])
+    echo = int(rate * 0.075)
+    sound = np.concatenate([sound, np.zeros(echo)])
+    sound[echo:] += 0.22 * sound[:-echo].copy()
+    sound *= 0.32 / np.max(np.abs(sound))
+    return (sound * 32767).astype(np.int16).tobytes()
+
+
 class Speaker:
     def __init__(self):
         self.http = requests.Session()
@@ -289,6 +312,10 @@ class Speaker:
         self._voice_name = None
         self._lock = threading.Lock()  # one voice at a time
         self.on_level = lambda level: None
+
+    def play_chime(self):
+        """Does not wait for the voice lock, so it is instant."""
+        self._play(CLOUD_RATE, [chime()], threading.Event())
 
     def speak(self, text, config, cancel, warn=lambda message: None):
         engine = config.tts_engine

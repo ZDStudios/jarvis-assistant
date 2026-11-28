@@ -25,6 +25,10 @@ PANEL_WORDS = {
     "home": r"home(?: screen| page)?|dashboard|main screen",
 }
 SHOW = r"(?:open|show(?: me)?|pull up|bring up|display|go to|switch to)(?: up)?"
+# words that show "weather for ..." is about a time, not a place
+NOT_PLACES = {"tomorrow", "tonight", "today", "week", "weekend", "month", "morning",
+              "afternoon", "evening", "night", "next", "later", "monday", "tuesday",
+              "wednesday", "thursday", "friday", "saturday", "sunday", "days", "me"}
 
 
 def normalise(text: str) -> str:
@@ -45,19 +49,21 @@ def original_words(text: str) -> str:
 
 
 def find_wake(text: str, word: str = "jarvis") -> Optional[str]:
-    """None if the wake word was not said, otherwise the words after it."""
+    """Words after "Jarvis" or "Hey Jarvis", or None if it did not start that way.
+
+    The wake word has to come first, so talking *about* Jarvis does not wake it.
+    """
     variants = {word.lower().strip() or "jarvis"}
     if "jarvis" in variants:
-        variants |= {"jervis", "jarvus", "javis"}  # common mishearings
-    pattern = r"\b(?:" + "|".join(map(re.escape, sorted(variants))) + r")\b"
-    match = re.search(pattern, text, re.IGNORECASE)
+        variants |= {"jervis", "jarvus", "javis", "jarves", "jarvice"}  # mishearings
+    names = "|".join(map(re.escape, sorted(variants)))
+    match = re.match(rf"\W*(?:(?:hey|hay|hi|hello|ok|okay|yo)\b\W*)?(?:{names})\b", text,
+                     re.IGNORECASE)
     if not match:
-        return None
-    rest = text[match.end():].strip(" ,.!?:;-")
-    before = text[:match.start()].strip(" ,.!?:;-")
-    if not rest and before.lower() not in ("", "hey", "ok", "okay", "hello", "hi"):
-        return before  # "what time is it, Jarvis?"
-    return rest
+        # Said on its own, speech to text may hear a breath as a small word first.
+        alone = rf"\W*(?:in|a|ah|uh|um|oh|eh|and|aye)\W+(?:{names})\W*"
+        return "" if re.fullmatch(alone, text, re.IGNORECASE) else None
+    return text[match.end():].strip(" ,.!?:;-")
 
 
 def _app_tool(words, title) -> Optional[Result]:
@@ -112,12 +118,19 @@ def handle(text, config, now=None, launch=None) -> Optional[Result]:
                     said):
         return Result(f"Today is {now:%A}, {now.day} {now:%B %Y}.")
 
-    # Weather for the home city only; other places and trickier questions go to the AI.
-    city = re.escape(normalise(config.weather_name))
-    if re.fullmatch(rf"(?:(?:what's|what is|how's|how is|check|tell me|{SHOW}) )?"
-                    rf"(?:the )?(?:weather|forecast)(?: like)?(?: forecast| report)?"
-                    rf"(?: (?:today|now|right now|outside|in {city}|for {city}))*", said):
-        return Result("", tool=("get_weather", {"brief": True}), speak_result=True)
+    # Weather here, or "in <city>". Questions about other days go to the AI.
+    match = re.fullmatch(rf"(?:(?:what's|what is|how's|how is|check|tell me|{SHOW}) )?"
+                         rf"(?:the )?(?:weather|forecast)(?: like)?(?: forecast| report)?"
+                         rf"(?: (?:today|now|right now|outside|here))*"
+                         rf"(?: (?:in|at|for) ([a-z' ]+?))??"
+                         rf"(?: (?:today|now|right now))*", said)
+    if match:
+        city = match[1] or ""
+        if not set(city.split()) & NOT_PLACES:
+            args = {"brief": True}
+            if city and city != normalise(config.weather_name):
+                args["city"] = city
+            return Result("", tool=("get_weather", args), speak_result=True)
 
     for panel, words in PANEL_WORDS.items():
         if re.fullmatch(rf"{SHOW} (?:(?:the|my|a) )?(?:{words})(?: panel| screen)?", said):

@@ -293,10 +293,16 @@ class CommandTests(unittest.TestCase):
             self.assertIsNone(self.run_command(text), text)
 
     def test_wake_word(self):
-        self.assertIsNone(commands.find_wake("turn it off"))
-        self.assertEqual(commands.find_wake("Hey Jarvis."), "")
+        for alone in ("Jarvis", "Hey Jarvis.", "Hey, Jarvis!", "okay jarvis", " Jervis?",
+                      "in Jarvis", "Uh, Jarvis."):  # how a short "Jarvis" can be heard
+            self.assertEqual(commands.find_wake(alone), "", alone)
         self.assertEqual(commands.find_wake("Jarvis, open notepad."), "open notepad")
-        self.assertEqual(commands.find_wake("What time is it, Jarvis?"), "What time is it")
+        self.assertEqual(commands.find_wake("Hey Jarvis what's up?"), "what's up")
+        for ignored in ("turn it off", "I was telling Sam about Jarvis", "hey Jarvison",
+                        "What time is it, Jarvis?", "they jarvis", "in Jarvis we trust",
+                        "ask Jarvis"):
+            self.assertIsNone(commands.find_wake(ignored), ignored)
+        self.assertEqual(commands.find_wake("Hey Friday, hello", "friday"), "hello")
 
 
 class SandboxTests(unittest.TestCase):
@@ -482,6 +488,78 @@ class SpeechTests(unittest.TestCase):
         self.assertIn("Fish Audio", warnings[0])
 
 
+class WakeFlowTests(unittest.TestCase):
+    def setUp(self):
+        settings.CONFIG_FILE.unlink(missing_ok=True)
+        settings.save(settings.Config(tts_engine="off"))
+        self.events, self.chimes, self.asked = [], [], []
+        self.c = controller.Controller(self.events.append)
+        self.c.voice.play_chime = lambda: self.chimes.append(time.monotonic())
+        self.c.submit = self.asked.append
+        self.c.wake_stop = self.source = threading.Event()  # listening, without a mic
+
+    def tearDown(self):
+        self.c.close()
+
+    def states(self):
+        return [e["state"] for e in self.events if e["type"] == "state"]
+
+    def test_name_then_sound_then_question(self):
+        self.c._overheard(self.source, "Hey Jarvis.")
+        self.assertEqual((len(self.chimes), self.asked, self.states()[-1]),
+                         (1, [], "listening"))
+        self.c._overheard(self.source, "what is a black hole", time.monotonic() + 0.2)
+        self.assertEqual(self.asked, ["what is a black hole"])
+        self.assertEqual(len(self.chimes), 1)
+        self.c._overheard(self.source, "and then we left", time.monotonic())
+        self.assertEqual(len(self.asked), 1, "kept listening after the question")
+
+    def test_all_in_one_breath(self):
+        self.c._overheard(self.source, "Jarvis, set a timer for 5 minutes")
+        self.assertEqual((len(self.chimes), self.asked),
+                         (1, ["set a timer for 5 minutes"]))
+
+    def test_other_talk_is_ignored(self):
+        self.c._overheard(self.source, "did you see that movie")
+        self.assertEqual((self.chimes, self.asked), ([], []))
+
+    def test_waiting_ends(self):
+        self.c._overheard(self.source, "Jarvis")
+        deadline = self.c.armed_until
+        # a question that started in time still counts, even if it finishes later
+        self.assertTrue(self.c._is_armed(deadline - 0.1))
+        self.c._stop_waiting(deadline)
+        self.assertEqual(self.states()[-1], "idle")
+        self.c._overheard(self.source, "too late now")
+        self.assertEqual(self.asked, [])
+
+    def test_sound_can_be_turned_off_or_fail(self):
+        self.c.config.wake_chime = False
+        self.c._overheard(self.source, "Jarvis")
+        self.assertEqual(self.chimes, [])
+        self.c.config.wake_chime = True
+
+        def broken():
+            raise OSError("no speakers")
+        self.c.voice.play_chime = broken
+        self.c._overheard(self.source, "Jarvis")
+        self.assertEqual(self.states()[-1], "listening")
+
+    def test_the_sound(self):
+        sound = np.frombuffer(speech.chime(), np.int16)
+        self.assertTrue(0.3 < len(sound) / speech.CLOUD_RATE < 0.6)
+        self.assertTrue(8000 < np.abs(sound.astype(int)).max() < 12000)
+        self.assertLess(abs(int(sound[0])) + abs(int(sound[-1])), 600)  # no clicks
+
+    def test_short_name_is_heard(self):
+        detector = speech.UtteranceDetector(silence_s=0.7, min_voiced=2)
+        quiet = np.zeros(speech.BLOCK, np.int16)
+        loud = np.full(speech.BLOCK, 3000, np.int16)
+        found = [a for a in map(detector.feed, [quiet] * 5 + [loud] * 2 + [quiet] * 8)
+                 if a is not None]
+        self.assertEqual(len(found), 1)
+
+
 class GroqSpeechTests(Base):
     loud = np.full(speech.SAMPLE_RATE, 3000, np.int16)
 
@@ -539,10 +617,88 @@ SAMPLE_WEATHER = {
 
 
 class WeatherTests(unittest.TestCase):
-    def test_perth_is_the_default(self):
-        config = settings.Config()
-        self.assertEqual(config.weather_name, "Perth")
-        self.assertLess(config.weather_lat, 0)  # southern hemisphere
+    def service(self, replies):
+        """A Weather whose web requests are answered from a {part of url: json} map."""
+        service, asked = weather.Weather(), []
+
+        class Reply:
+            def __init__(self, body):
+                self.body = body
+
+            def raise_for_status(self):
+                if self.body is None:
+                    raise weather.requests.HTTPError("down")
+
+            def json(self):
+                return self.body
+
+        def get(url, **options):
+            asked.append((url, options.get("params")))
+            return Reply(next((v for k, v in replies.items() if k in url), None))
+        service.http.get = get
+        return service, asked
+
+    def test_nobody_gets_a_fixed_city(self):
+        self.assertEqual(settings.Config().weather_name, "")
+        self.assertTrue(settings.Config().needs_location())
+        old = settings.Config(weather_name="Perth", weather_lat=-31.9523,
+                              weather_lon=115.8613)  # saved by version 1.0
+        self.assertTrue(old.needs_location())
+        old.weather_set = True
+        self.assertFalse(old.needs_location())
+        self.assertFalse(settings.Config(weather_name="Oslo").needs_location())
+
+    def test_location_with_spare_service(self):
+        spare = {"city": "Hobart", "region": "Tasmania", "country": "Australia",
+                 "latitude": -42.88, "longitude": 147.33}
+        service, asked = self.service({"ipwho.is": spare})
+        place = service.locate()
+        self.assertEqual((place.name, place.latitude, place.area),
+                         ("Hobart", -42.88, "Tasmania, Australia"))
+        self.assertEqual(len(asked), 2)
+        first = {"city": "Oslo", "latitude": "59.91", "longitude": "10.75"}  # text
+        self.assertEqual(self.service({"geojs": first})[0].locate().name, "Oslo")
+        for bad in ({}, {"city": "X", "latitude": "999", "longitude": "0"}, []):
+            with self.assertRaisesRegex(weather.WeatherError, "Type your city"):
+                self.service({"geojs": bad, "ipwho.is": bad})[0].locate()
+
+    def test_city_search(self):
+        found = {"results": [
+            {"name": "Perth", "latitude": -31.95, "longitude": 115.86,
+             "admin1": "Western Australia", "country": "Australia", "country_code": "AU"},
+            {"name": "Perth", "latitude": 56.4, "longitude": -3.43, "admin1": "Scotland",
+             "country": "United Kingdom", "country_code": "GB"}]}
+        service, _ = self.service({"geocoding": found})
+        self.assertEqual(service.search("perth").latitude, -31.95)
+        self.assertEqual(service.search("Perth, Scotland").latitude, 56.4)
+        with self.assertRaisesRegex(weather.WeatherError, "could not find"):
+            self.service({"geocoding": {}})[0].search("Qwxz")
+
+    def test_first_run_saves_location_once(self):
+        events = []
+        settings.CONFIG_FILE.unlink(missing_ok=True)
+        c = controller.Controller(events.append)
+        c.forecast, asked = self.service({
+            "geojs": {"city": "Oslo", "latitude": "59.91", "longitude": "10.75"},
+            "v1/forecast": SAMPLE_WEATHER, "v1/search": {"results": [
+                {"name": "Tokyo", "latitude": 35.69, "longitude": 139.69}]}})
+        self.assertEqual(c.weather()["place"], "Oslo")
+        c.weather(True)
+        self.assertEqual(sum("geojs" in url for url, _ in asked), 1)
+        saved = settings.load()
+        self.assertEqual((saved.weather_name, saved.weather_set), ("Oslo", True))
+        # another city is shown without replacing the saved one
+        self.assertEqual(c.weather(city="tokyo")["place"], "Tokyo")
+        self.assertEqual(c.config.weather_name, "Oslo")
+        self.assertFalse([e for e in events if e["type"] == "weather"][-1]["home"])
+        # typing a city in Settings moves there; clearing it finds you again
+        self.assertTrue(c.save_settings({"weather_name": "tokyo", "weather_lat": "59.91",
+                                         "weather_lon": "10.75"})["ok"])
+        self.assertEqual((c.config.weather_name, c.config.weather_lat), ("Tokyo", 35.69))
+        self.assertTrue(c.save_settings({"weather_name": ""})["ok"])
+        self.assertTrue(c.config.needs_location())
+        self.assertEqual(c.use_my_location()["name"], "Oslo")
+        c.close()
 
     def test_reading_and_speaking(self):
         data = weather.parse(SAMPLE_WEATHER, "Perth")
@@ -555,43 +711,37 @@ class WeatherTests(unittest.TestCase):
             weather.parse({"current": {}}, "Perth")
 
     def test_cached_and_errors(self):
-        service, calls = weather.Weather(), []
-
-        class Reply:
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return SAMPLE_WEATHER
-
-        def get(url, **options):
-            calls.append(options["params"])
-            return Reply()
-        service.http.get = get
-        config = settings.Config()
+        service, asked = self.service({"v1/forecast": SAMPLE_WEATHER})
+        config = settings.Config(weather_name="Oslo", weather_lat=59.91, weather_lon=10.75)
         service.get(config)
         service.get(config)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(asked), 1)
         service.get(config, force=True)
-        self.assertEqual((len(calls), calls[0]["latitude"]), (2, config.weather_lat))
+        self.assertEqual((len(asked), asked[0][1]["latitude"]), (2, 59.91))
         offline = weather.Weather("http://127.0.0.1:9")
         offline.http.trust_env = False
         with self.assertRaisesRegex(weather.WeatherError, "could not reach"):
             offline.get(config)
 
     def test_voice_command(self):
+        config = settings.Config(weather_name="Perth")
         for said in ("What's the weather?", "weather", "Jarvis, how's the weather today",
                      "show me the weather forecast", "what is the weather like in Perth"):
-            result = commands.handle(said, settings.Config())
-            self.assertEqual(result.tool[0], "get_weather", said)
+            result = commands.handle(said, config)
+            self.assertEqual(result.tool, ("get_weather", {"brief": True}), said)
             self.assertTrue(result.speak_result)
-        for other in ("what's the weather in Tokyo", "will the weather affect my flight"):
-            self.assertIsNone(commands.handle(other, settings.Config()), other)
+        for said, city in (("what's the weather in Tokyo", "tokyo"),
+                           ("weather for New York today", "new york")):
+            self.assertEqual(commands.handle(said, config).tool[1]["city"], city, said)
+        for other in ("what's the weather tomorrow", "weather for the weekend",
+                      "weather in the morning", "will the weather affect my flight"):
+            self.assertIsNone(commands.handle(other, config), other)
 
     def test_command_reads_the_forecast_aloud(self):
         events = []
         settings.CONFIG_FILE.unlink(missing_ok=True)
-        settings.save(settings.Config(tts_engine="off"))
+        settings.save(settings.Config(tts_engine="off", weather_name="Perth",
+                                      weather_set=True))
         c = controller.Controller(events.append)
         c.forecast.get = lambda config, force=False: weather.parse(SAMPLE_WEATHER, "Perth")
         c.send("what's the weather")
@@ -602,6 +752,39 @@ class WeatherTests(unittest.TestCase):
         replies = [e["text"] for e in events if e["type"] == "reply"]
         self.assertIn("24 degrees", "".join(replies))
         self.assertIn("weather", [e.get("panel") for e in events])
+
+
+class PersonalityTests(Base):
+    def test_sir_by_default_and_other_titles(self):
+        self.assertEqual(settings.Config().user_title, "sir")
+        for typed, kept in (("ma'am", "ma'am"), ("  Captain   Sam ", "Captain Sam"),
+                            ("", "sir")):
+            config = settings.updated(settings.Config(), {"user_title": typed})
+            self.assertEqual(config.user_title, kept)
+            self.assertIn(f'"{kept}"', brain.system_prompt(config.user_title))
+            self.assertIn(kept, commands.handle("clear memory", config).reply)
+
+    def test_own_instructions_reach_the_model(self):
+        FakeAI.seen.clear()
+        config = settings.Config(ollama_url=self.url, user_title="boss",
+                                 custom_prompt="Talk like a pirate.")
+        brain.run_agent(brain.OllamaClient(), config, [{"role": "user", "content": "hi"}],
+                        tools.SCHEMA, lambda *a: "ok", threading.Event(), lambda text: None)
+        system = FakeAI.seen[0]["messages"][0]
+        self.assertEqual(system["role"], "system")
+        self.assertTrue(system["content"].endswith("Talk like a pirate."))
+        self.assertIn('"boss"', system["content"])
+        self.assertNotIn("instructions about how", brain.system_prompt("sir", "   "))
+
+    def test_saved_and_limited(self):
+        path = Path(TEMP.name) / "p.json"
+        config = settings.updated(settings.Config(), {"custom_prompt": " Line one\nLine two "})
+        settings.save(config, path)
+        self.assertEqual(settings.load(path).custom_prompt, "Line one\nLine two")
+        self.assertEqual(settings.public(config)["custom_prompt"], "Line one\nLine two")
+        for bad in ({"custom_prompt": "x" * 1501}, {"user_title": "x" * 41}):
+            with self.assertRaisesRegex(ValueError, "at most"):
+                settings.updated(config, bad)
 
 
 class ConfigTests(unittest.TestCase):

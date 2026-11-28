@@ -1,16 +1,29 @@
 """Weather from Open-Meteo (https://open-meteo.com). Free, and needs no API key.
 
-The location comes from Settings and defaults to Perth, Western Australia.
+The location is found from the internet connection (GeoJS, with ipwho.is as a spare),
+or chosen by city name in Settings.
 Open-Meteo's free service is for non-commercial use; its data is licensed CC BY 4.0.
 """
 import datetime
 import threading
 import time
+from typing import NamedTuple
 
 import requests
 
 URL = "https://api.open-meteo.com/v1/forecast"
+SEARCH_URL = "https://geocoding-api.open-meteo.com/v1/search"
+# Free services that tell roughly where an internet connection is. No key needed.
+LOCATE_URLS = ("https://get.geojs.io/v1/ip/geo.json",
+               "https://ipwho.is/?fields=success,city,region,country,latitude,longitude")
 CACHE_SECONDS = 600
+
+
+class Place(NamedTuple):
+    name: str
+    latitude: float
+    longitude: float
+    area: str = ""  # region and country, for messages
 
 # WMO weather codes: description and picture
 CODES = {
@@ -102,22 +115,72 @@ def report(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _place(name, latitude, longitude, *area) -> Place:
+    """A checked Place, or ValueError/TypeError if a service sent nonsense."""
+    latitude, longitude = round(float(latitude), 4), round(float(longitude), 4)
+    name = str(name or "").strip()[:80]
+    if not name or not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+        raise ValueError("incomplete location")
+    return Place(name, latitude, longitude, ", ".join(str(a) for a in area if a)[:120])
+
+
 class Weather:
-    def __init__(self, url=URL):
-        self.url = url
+    def __init__(self, url=URL, search_url=SEARCH_URL, locate_urls=LOCATE_URLS):
+        self.url, self.search_url, self.locate_urls = url, search_url, locate_urls
         self.http = requests.Session()
-        self._cache = None  # (location, fetched at, data)
+        self._cache = {}  # location -> (fetched at, data)
         self._lock = threading.Lock()
 
+    def locate(self) -> Place:
+        """Roughly where this computer is, judged from its internet address."""
+        for url in self.locate_urls:
+            try:
+                response = self.http.get(url, timeout=(5, 8))
+                response.raise_for_status()
+                reply = response.json()
+                return _place(reply.get("city") or reply.get("region"), reply["latitude"],
+                              reply["longitude"], reply.get("region"), reply.get("country"))
+            except (requests.RequestException, ValueError, TypeError, KeyError,
+                    AttributeError):
+                continue
+        raise WeatherError("I could not work out your location. Type your city in "
+                           "Settings, under Weather.")
+
+    def search(self, text) -> Place:
+        """A city by name. "Perth, Scotland" picks the matching one."""
+        name, _, wanted = str(text).partition(",")
+        name, wanted = name.strip(), wanted.strip().lower()
+        if not name:
+            raise WeatherError("Say which city.")
+        try:
+            response = self.http.get(self.search_url, timeout=(6, 12), params={
+                "name": name, "count": 20 if wanted else 1, "language": "en",
+                "format": "json"})
+            response.raise_for_status()
+            for found in response.json().get("results") or []:
+                area = (found.get("admin1"), found.get("country"))
+                known = " ".join(str(a) for a in (*area, found.get("country_code"))).lower()
+                if wanted in known:
+                    return _place(found["name"], found["latitude"], found["longitude"], *area)
+        except (requests.RequestException, ValueError, TypeError, KeyError,
+                AttributeError) as error:
+            raise WeatherError("I could not reach the city search service.") from error
+        raise WeatherError(f"I could not find a place called {str(text).strip()}.")
+
     def get(self, config, force=False) -> dict:
-        where = (config.weather_name, config.weather_lat, config.weather_lon)
+        """The forecast for the location saved in Settings."""
+        return self.forecast(Place(config.weather_name, config.weather_lat,
+                                   config.weather_lon), force)
+
+    def forecast(self, place: Place, force=False) -> dict:
+        where = place[:3]
         with self._lock:
-            if not force and self._cache and self._cache[0] == where \
-                    and time.monotonic() - self._cache[1] < CACHE_SECONDS:
-                return self._cache[2]
+            cached = self._cache.get(where)
+            if not force and cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+                return cached[1]
             try:
                 response = self.http.get(self.url, timeout=(6, 15), params={
-                    "latitude": config.weather_lat, "longitude": config.weather_lon,
+                    "latitude": place.latitude, "longitude": place.longitude,
                     "current": "temperature_2m,relative_humidity_2m,apparent_temperature,"
                                "is_day,weather_code,wind_speed_10m,wind_direction_10m",
                     "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
@@ -127,6 +190,6 @@ class Weather:
                 reply = response.json()
             except (requests.RequestException, ValueError) as error:
                 raise WeatherError("I could not reach the weather service.") from error
-            data = parse(reply, config.weather_name)
-            self._cache = (where, time.monotonic(), data)
+            data = parse(reply, place.name)
+            self._cache[where] = (time.monotonic(), data)
             return data

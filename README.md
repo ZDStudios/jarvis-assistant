@@ -4,12 +4,12 @@
 
 <p align="center">A voice assistant with a holographic style interface that you build and run yourself.</p>
 
-![JARVIS showing the Perth weather](docs/screenshot.png)
+![JARVIS showing the local weather](docs/screenshot.png)
 
 ## What it does
 
-- Talk or type to it, with push to talk (F2) or the wake word "Jarvis"
-- Shows **weather** (Perth by default), a **to-do list**, **calendar**, **notes** and **timers**
+- Talk or type to it, with push to talk (F2) or by saying "Jarvis" or "Hey Jarvis"
+- Shows **weather** where you are, a **to-do list**, **calendar**, **notes** and **timers**
 - Has a **mini web browser** the AI can use, in a limited sandbox
 - Lets you choose its brain, ears and voice:
 
@@ -158,12 +158,23 @@ Untick the setting to use just one. Without a Groq key, Ollama is used on its ow
 |---|---|
 | Type | Write in the box on the right and press Enter |
 | Talk | **Talk** or F2, speak, then pause |
-| Hands free | Turn on **Wake word**, then say "Jarvis, ..." |
+| Hands free | Turn on **Wake word**, say "Jarvis" or "Hey Jarvis" (see below) |
 | Interrupt | **Stop** or Esc |
+
+### The wake word
+
+1. Turn on **Wake word** (bottom right).
+2. Say **"Jarvis"** or **"Hey Jarvis"** and pause.
+3. You hear a short two note sound and the reactor turns green: it is listening.
+4. Ask your question. You have 8 seconds to start.
+
+You can also say it in one go: "Hey Jarvis, set a timer for five minutes". The name has
+to come **first**, so mentioning Jarvis in conversation does not wake it. Use headphones
+if it hears other sounds. Switch the sound off in **Settings > Listening**.
 
 ### Instant commands (work without any AI)
 
-- "what's the weather"
+- "what's the weather", "weather in Tokyo"
 - "show my to do list", "open the calendar / notes / timers / browser / settings"
 - "add buy milk to my to do list", "remind me to call Sam"
 - "set a timer for 10 minutes"
@@ -176,10 +187,32 @@ Anything else goes to the AI, which can use the same tools: "Add a dentist appoi
 next Friday at 3pm", "Will it rain this week?", "Search for today's space news and tell
 me the headlines". AI models can make mistakes, so check the screen.
 
-## Changing the weather city
+## Personality
 
-In **Settings > Weather**, set the city name, latitude and longitude. The default is
-Perth, Western Australia (-31.9523, 115.8613).
+In **Settings > Personality**:
+
+- **Call me:** *Sir* (the default), *Ma'am*, or *Custom...* to type anything, such as a
+  name or "boss".
+- **System prompt:** your own instructions for the AI, for example "Be sarcastic and keep
+  answers to one sentence" (up to 1500 characters). Leave it empty for the normal JARVIS.
+
+The title is used everywhere. The system prompt changes AI answers only, not instant
+commands such as the time or weather. It cannot give the AI new tools or switch off the
+sandbox. Small local models may not follow it closely.
+
+## Weather location
+
+The first time it runs, JARVIS works out roughly where you are from your internet
+connection and saves that as your weather location. It uses the free
+[GeoJS](https://www.geojs.io) service, with [ipwho.is](https://ipwho.is) as a spare.
+This is approximate, and a VPN will make it show the VPN's city.
+
+To change it, open **Settings > Weather**:
+
+- type a city (for example `Perth, Scotland`) and press **Save settings**, or
+- press **Use my current location**.
+
+It does not move by itself afterwards, so press that button if you travel.
 
 ## Privacy and keys
 
@@ -188,7 +221,9 @@ Perth, Western Australia (-31.9523, 115.8613).
 - With the Groq brain, your messages and anything JARVIS reads for you (tasks, notes, web
   pages) are sent to Groq. With Groq speech to text, your recorded speech is sent to Groq.
 - With an online voice, the reply text is sent to that company.
-- The weather request sends your chosen coordinates to Open-Meteo.
+- On first run, GeoJS (or ipwho.is) is contacted to find your approximate location, which
+  means that service sees your internet address. The weather request sends your
+  coordinates, and any city you search for, to Open-Meteo.
 - With **Ollama + local Whisper + Piper**, and **Ask Groq and Ollama together** switched
   off, your conversations stay on your PC.
 - **Wake word with Groq:** if the local speech model is downloaded, "Jarvis" is detected
@@ -235,7 +270,7 @@ in this browser. This sandbox limits the tools; it is not a virtual machine.
 | `tools.py` | what the AI is allowed to do |
 | `browser.py`, `netguard.py` | sandbox browser |
 | `speech.py` | speech to text and voices |
-| `weather.py` | Open-Meteo weather |
+| `weather.py` | location and Open-Meteo weather |
 | `commands.py` | instant commands and wake word |
 | `store.py` | to-do, calendar, notes, timers |
 | `config.py` | saved settings |

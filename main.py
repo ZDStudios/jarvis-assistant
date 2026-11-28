@@ -94,6 +94,9 @@ class Api:
     def weather(self, force=False):
         return self._c.weather_for_page(force)
 
+    def use_my_location(self):
+        return self._c.use_my_location()
+
     def edit(self, action, args=None):
         return self._c.edit(action, args)
 

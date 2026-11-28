@@ -159,12 +159,14 @@ function tick() {
 }
 
 // ------------------------------------------------------------ weather
-function renderWeather(w) {
+function renderWeather(w, isHome) {
   const now = w.now, today = w.days[0], deg = "°";
-  $("#home-place").textContent = w.place + " weather";
-  $("#home-wx-icon").textContent = now.icon;
-  $("#home-wx-temp").textContent = now.temp + deg;
-  $("#home-wx-text").textContent = `${now.text}, ${today.low}${deg} to ${today.high}${deg}`;
+  if (isHome !== false) { // the home card always shows your own location
+    $("#home-place").textContent = w.place + " weather";
+    $("#home-wx-icon").textContent = now.icon;
+    $("#home-wx-temp").textContent = now.temp + deg;
+    $("#home-wx-text").textContent = `${now.text}, ${today.low}${deg} to ${today.high}${deg}`;
+  }
   $("#wx-place").textContent = w.place;
   $("#wx-status").textContent = `Updated ${now.time} local time`;
   $("#wx-icon").textContent = now.icon;
@@ -187,6 +189,16 @@ async function loadWeather(force) {
     $("#wx-status").textContent = result.error;
     $("#home-wx-text").textContent = result.error;
   }
+}
+
+async function useMyLocation() {
+  settingsStatus("Finding your location...");
+  const result = await api().use_my_location();
+  if (!result.ok) return settingsStatus(result.error, true);
+  const found = { weather_name: result.name, weather_lat: result.lat, weather_lon: result.lon };
+  Object.assign(data.settings, found);
+  for (const [name, value] of Object.entries(found)) $("#s-" + name).value = value;
+  settingsStatus(`Weather location saved: ${result.name}${result.area ? ", " + result.area : ""}.`);
 }
 
 // ------------------------------------------------------------ chat
@@ -234,6 +246,10 @@ async function web(action, args) {
 
 // ------------------------------------------------------------ settings
 const GROUPS = [
+  ["Personality", [
+    ["user_title", "Call me", "title"],
+    ["custom_prompt", "System prompt (your instructions)", "prompt"],
+  ]],
   ["AI brain", [
     ["parallel_brains", "Ask Groq and Ollama together", "check"],
     ["groq_wait", "Seconds to wait for Groq", "number"],
@@ -243,7 +259,6 @@ const GROUPS = [
     ["num_ctx", "Context size (uses RAM)", "number"],
     ["keep_alive", "Keep model loaded", "text", ["0", "1m", "5m", "30m"]],
     ["groq_model", "Groq model", "text", ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]],
-    ["user_title", "Call me", "text"],
   ]],
   ["API keys", [
     ["groq_key", "Groq", "secret"],
@@ -268,10 +283,11 @@ const GROUPS = [
       ["whisper-large-v3", "Whisper Large v3 - more accurate"]]],
     ["whisper_model", "Local Whisper model", "text", ["tiny.en", "base.en", "small.en"]],
     ["wake_word", "Wake word", "text"],
+    ["wake_chime", "Sound when it starts listening", "check"],
     ["mic_threshold", "Mic threshold", "number"],
   ]],
   ["Weather", [
-    ["weather_name", "City name", "text"],
+    ["weather_name", "City (type one, then Save)", "text"],
     ["weather_lat", "Latitude", "number"],
     ["weather_lon", "Longitude", "number"],
   ]],
@@ -297,6 +313,24 @@ function control(name, label, type, options) {
     box.append(el("input", { id, name, type: "checkbox", checked: value }));
   } else if (type === "area") {
     box.append(el("textarea", { id, name, rows: 7, value, spellcheck: false }));
+  } else if (type === "prompt") {
+    box.append(el("textarea", { id, name, rows: 5, value, maxLength: 1500,
+      placeholder: "For example: Be sarcastic. Keep every answer to one sentence. I am studying chemistry." }));
+  } else if (type === "title") {
+    // a drop-down for the usual choices, plus a box for anything else
+    const preset = ["sir", "ma'am"].find(p => p === value.toLowerCase());
+    const own = el("input", { id: id + "-custom", name, value, maxLength: 40, hidden: !!preset,
+      placeholder: "e.g. boss, captain, your name", ariaLabel: "Custom name" });
+    const pick = el("select", { id }, ...[["sir", "Sir"], ["ma'am", "Ma'am"], ["custom", "Custom..."]]
+      .map(([v, t]) => el("option", { value: v, textContent: t })));
+    pick.value = preset || "custom";
+    pick.onchange = () => {
+      const custom = pick.value === "custom";
+      own.hidden = !custom;
+      own.value = custom ? "" : pick.value;
+      if (custom) own.focus();
+    };
+    box.append(pick, own);
   } else if (type === "secret") {
     const saved = data.settings[name + "_saved"];
     const input = el("input", { id, name, type: "password", autocomplete: "new-password",
@@ -323,10 +357,15 @@ function control(name, label, type, options) {
 function renderSettings() {
   $("#settings-fields").replaceChildren(...GROUPS.map(([title, fields]) => {
     const set = el("fieldset", {}, el("legend", { textContent: title }), ...fields.map(f => control(...f)));
+    if (title === "Personality")
+      set.append(el("p", { className: "hint", textContent: "The system prompt shapes the AI's answers (up to 1500 characters). Leave it empty for the normal JARVIS. Instant commands such as the time or the weather keep their set replies." }));
     if (title === "AI brain")
       set.append(el("p", { className: "hint", textContent: "Together (with a Groq key): every request goes to both at once. Groq's answer is used, and Ollama's if Groq fails; \"Run the AI with\" is then ignored. Your messages are sent to Groq, and Ollama needs its usual RAM. Turn this off to use only the one chosen below." }));
     if (title === "Listening")
       set.append(el("p", { className: "hint", textContent: "With Groq, your recorded speech is sent to Groq. With Wake word on, the local model (if downloaded) listens for the wake word first; without it, everything the mic picks up is sent." }));
+    if (title === "Weather")
+      set.append(el("div", { className: "row" }, el("button", { type: "button", textContent: "Use my current location", onclick: useMyLocation })),
+        el("p", { className: "hint", textContent: "Found from your internet connection (using geojs.io or ipwho.is), so it is approximate and a VPN will change it. For another town, type it, for example \"Perth, Scotland\", and Save." }));
     if (title === "API keys")
       set.append(el("p", { className: "hint", textContent: "Keys are saved on this PC in %APPDATA%\\Jarvis\\config.json (not encrypted). Online services receive the text they need to answer or speak." }));
     return set;
@@ -400,7 +439,7 @@ const handlers = {
   timers: e => { data.timers = e.items; renderTimers(); },
   alarm: e => { toast(e.text, "alarm"); [0, 250, 500].forEach(t => setTimeout(() => blip(980, .18, "square", .08), t)); },
   panel: e => showPanel(e.panel, e.date),
-  weather: e => renderWeather(e.data),
+  weather: e => renderWeather(e.data, e.home),
   browser: e => showFrame(e),
   settings: e => { data.settings = e.settings; applySettings(); if (!settingsDirty) renderSettings(); },
   talk: e => {

@@ -23,7 +23,11 @@ DEFAULT_APPS = {
     "windows settings": "ms-settings:",
 }
 
-SECRETS = ("groq_key", "fish_key", "elevenlabs_key", "cartesia_key")
+TEXT_LIMITS = {"user_title": 40, "custom_prompt": 1500}  # characters
+
+OLD_DEFAULT_PLACE =("Perth", -31.9523, 115.8613)
+
+SECRETS =("groq_key", "fish_key", "elevenlabs_key", "cartesia_key")
 CHOICES = {
     "llm_provider": ("ollama", "groq"),
     "stt_engine": ("local", "groq"),
@@ -48,7 +52,10 @@ class Config:
     keep_alive: str = "5m"
     groq_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
-    user_title: str = "sir"
+
+    # Personality
+    user_title: str = "sir"      # what JARVIS calls you: sir, ma'am or anything else
+    custom_prompt: str = ""      # your own instructions for how the AI should behave
 
     # Speech to text: "local" Whisper on this PC, or Groq's online Whisper
     stt_engine: str = "local"
@@ -56,6 +63,7 @@ class Config:
     whisper_model: str = "base.en"
     wake_enabled: bool = False
     wake_word: str = "jarvis"
+    wake_chime: bool = True
     mic_threshold: float = 0.012
 
     # Text to speech
@@ -71,10 +79,12 @@ class Config:
     cartesia_voice: str = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
     cartesia_model: str = "sonic-3.6"
 
-    # Weather (Open-Meteo, no key needed). Default: Perth, Western Australia.
-    weather_name: str = "Perth"
-    weather_lat: float = -31.9523
-    weather_lon: float = 115.8613
+    # Weather (Open-Meteo, no key needed). Left blank, the location is found from the
+    # internet connection the first time the app runs.
+    weather_name: str = ""
+    weather_lat: float = 0.0
+    weather_lon: float = 0.0
+    weather_set: bool = False  # True once a location has been found or chosen
 
     # Interface and browser
     accent: str = "cyan"
@@ -85,6 +95,13 @@ class Config:
 
     # "open <name>" voice commands. Only names listed here can be launched.
     apps: dict = field(default_factory=lambda: dict(DEFAULT_APPS))
+
+    def needs_location(self) -> bool:
+        if self.weather_set:
+            return False
+        # Version 1.0 saved Perth for everyone, which was not a choice anybody made.
+        return not self.weather_name.strip() or \
+            (self.weather_name, self.weather_lat, self.weather_lon) == OLD_DEFAULT_PLACE
 
     def api_key(self, provider: str) -> str:
         """Key from settings, falling back to GROQ_API_KEY, FISH_API_KEY, etc."""
@@ -170,6 +187,11 @@ def updated(config: Config, changes: dict) -> Config:
                 value = kind(str(value).strip())
             except ValueError:
                 raise ValueError(f"'{value}' is not a valid {label}.") from None
+        if name == "user_title":
+            value = " ".join(value.split()) or "sir"
+        if name in TEXT_LIMITS and len(value) > TEXT_LIMITS[name]:
+            raise ValueError(f"{label.capitalize()} can be at most {TEXT_LIMITS[name]} "
+                             f"characters (it is {len(value)}).")
         if name in CHOICES and value not in CHOICES[name]:
             raise ValueError(f"Unknown {label}: {value}")
         if name in LIMITS and not LIMITS[name][0] <= value <= LIMITS[name][1]:

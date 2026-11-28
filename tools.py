@@ -38,8 +38,8 @@ def _tool(name, description, required=(), **properties):
 
 SCHEMA = [
     _tool("show_panel", "Show a screen in the app.", ["panel"], panel=PANELS),
-    _tool("get_weather", "Current weather and 7 day forecast for the user's home city. "
-          "Use web_search for other places."),
+    _tool("get_weather", "Current weather and 7 day forecast.", city="string:leave out for "
+          "the user's own location"),
     _tool("add_task","Add a to-do item.", ["text"], text="string",
           due="string:optional date YYYY-MM-DD"),
     _tool("list_tasks", "Read the to-do list."),
@@ -139,7 +139,7 @@ class Toolbox:
 
     def _do_get_weather(self, session, args):
         self.app.show_panel("weather")
-        data = self.app.weather()
+        data = self.app.weather(city=str(args.get("city") or "").strip())
         # "brief" is used by the built in voice command, which reads the answer aloud
         return weather.summary(data) if args.get("brief") else weather.report(data)
 

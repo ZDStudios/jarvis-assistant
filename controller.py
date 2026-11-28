@@ -15,6 +15,7 @@ from browser import Browser, BrowserError, looks_like_address
 from store import Store, StoreError, Timers
 
 HISTORY_LIMIT = 12
+LISTEN_SECONDS = 8  # how long after the wake sound you can start your question
 TOOL_LABELS = {
     "web_search": "Searching the web", "web_open": "Opening a web page",
     "web_read": "Reading the page", "web_click": "Clicking", "web_type": "Typing",
@@ -52,6 +53,7 @@ class Controller:
         self.timers = Timers(self._timers_changed, self._timer_done)
         self.browser = Browser(lambda: self.config)
         self.forecast = weather.Weather()
+        self.location_lock = threading.Lock()
         self.toolbox = tools.Toolbox(self.store, self.timers, self.browser, self)
         self.history = []
         self.turn = None
@@ -163,12 +165,29 @@ class Controller:
                 "url": self.browser.url, "title": self.browser.title}
 
     # ---------------- settings ----------------
+    def _apply_city(self, old, new):
+        """Turn a newly typed city name into map coordinates."""
+        moved = (new.weather_lat, new.weather_lon) != (old.weather_lat, old.weather_lon)
+        if moved:
+            new.weather_set = bool(new.weather_name)
+        elif new.weather_name.strip().lower() != old.weather_name.strip().lower():
+            if not new.weather_name.strip():
+                new.weather_set = False  # blank: find the location automatically again
+                return
+            place = self.forecast.search(new.weather_name)
+            new.weather_name = place.name
+            new.weather_lat, new.weather_lon = place.latitude, place.longitude
+            new.weather_set = True
+
     def save_settings(self, changes):
+        try:
+            before = self.config
+            checked = settings.updated(before, changes or {})
+            self._apply_city(before, checked)  # may use the network, so not under the lock
+        except (ValueError, weather.WeatherError) as error:
+            return {"ok": False, "error": str(error)}
         with self.lock:
-            try:
-                new = settings.updated(self.config, changes or {})
-            except ValueError as error:
-                return {"ok": False, "error": str(error)}
+            new = checked
             old = self.config
             self.stop_all()
             self.config = new
@@ -212,10 +231,46 @@ class Controller:
             return {"ok": False, "error": str(error)}
         return {"ok": True}
 
+    def use_my_location(self):
+        """The "Use my current location" button."""
+        try:
+            with self.location_lock:
+                place = self.forecast.locate()
+                self._remember_place(place)
+            self.weather(True)
+        except weather.WeatherError as error:
+            return {"ok": False, "error": str(error)}
+        return {"ok": True, "name": place.name, "area": place.area,
+                "lat": place.latitude, "lon": place.longitude}
+
+    def _remember_place(self, place):
+        with self.lock:
+            self.config.weather_name = place.name
+            self.config.weather_lat = place.latitude
+            self.config.weather_lon = place.longitude
+            self.config.weather_set = True
+            self._save()
+        self.emit({"type": "settings", "settings": settings.public(self.config)})
+
+    def _find_location(self):
+        """On first use, look up where we are and keep it."""
+        with self.location_lock:
+            if not self.config.needs_location():
+                return
+            place = self.forecast.locate()
+            self._remember_place(place)
+        where = f"{place.name}, {place.area}" if place.area else place.name
+        self.say_system(f"Weather location set to {where}, judged from your internet "
+                        "connection. Change it in Settings if that is wrong.")
+
     # ======================= used by the tools =======================
-    def weather(self, force=False):
-        data = self.forecast.get(self.config, force)
-        self.emit({"type": "weather", "data": data})
+    def weather(self, force=False, city=""):
+        if city:  # somewhere else: show it, but keep the saved location
+            data = self.forecast.forecast(self.forecast.search(city), force)
+        else:
+            self._find_location()
+            data = self.forecast.get(self.config, force)
+        self.emit({"type": "weather", "data": data, "home": not city})
         return data
 
     def show_panel(self, panel, date=""):
@@ -465,8 +520,6 @@ class Controller:
                 and self.history[-1]["role"] == "user":
             self.history.append({"role": "assistant", "content": turn.reply})
         self.muted_until = time.monotonic() + 0.6
-        if self.armed_until:  # restart the follow up window after JARVIS stops talking
-            self.armed_until = time.monotonic() + 10
         self._set_state("listening" if self.ptt else "idle")
 
     def _cancel_turn(self):
@@ -482,8 +535,8 @@ class Controller:
                 return
             self._cancel_turn()
             if self.wake_stop:  # the microphone is already open
-                self.armed_until = time.monotonic() + 10
-                self.say_system("Go ahead, I'm listening.")
+                threading.Thread(target=self._wake_up, args=(self.wake_stop,),
+                                 daemon=True).start()
                 return
             self.ptt = (threading.Event(), threading.Event())
             self.emit({"type": "talk", "recording": True})
@@ -535,7 +588,8 @@ class Controller:
             self._set_state("idle")
         self.wake_stop = threading.Event()
         self.emit({"type": "wake", "enabled": True})
-        self.say_system(f"Listening for '{self.config.wake_word}'.")
+        word = self.config.wake_word.title()
+        self.say_system(f"Say \"{word}\" or \"Hey {word}\", wait for the sound, then ask.")
         if self.config.stt_engine == "groq" and not self.ears.local_ready(self.config):
             self.say_system("Heads up: while Wake word is on, everything the microphone "
                             "picks up is sent to Groq. To spot the wake word on this PC "
@@ -548,7 +602,9 @@ class Controller:
         if self.wake_stop:
             self.wake_stop.set()
         self.wake_stop = None
-        self.armed_until = 0.0
+        if self.armed_until:
+            self.armed_until = 0.0
+            self._set_state("idle")
 
     def _wake_loop(self, stop, config):
         def muted():
@@ -556,8 +612,9 @@ class Controller:
         failures = 0
         try:
             for audio in speech.listen_forever(config.mic_threshold, stop, muted):
+                began = time.monotonic() - len(audio) / speech.SAMPLE_RATE
                 try:
-                    text = self._wake_text(audio, config)
+                    text = self._wake_text(audio, config, began)
                     failures = 0
                 except speech.SpeechError as error:
                     failures += 1
@@ -566,7 +623,7 @@ class Controller:
                     self.say_system(str(error), "error")
                     continue
                 if text and not stop.is_set() and not muted():
-                    self._overheard(stop, text)
+                    self._overheard(stop, text, began)
         except Exception as error:
             logging.exception("wake word listening failed")
             with self.lock:
@@ -575,34 +632,75 @@ class Controller:
                     self.emit({"type": "wake", "enabled": False})
                     self.say_system(str(error), "error")
 
-    def _wake_text(self, audio, config):
+    def _wake_text(self, audio, config, began=None):
         """Words from one overheard sentence.
 
         With Groq chosen and a local model present, the wake word is spotted on this PC
         and only speech meant for JARVIS is sent to Groq.
         """
         if config.stt_engine == "groq" and self.ears.local_ready(config) \
-                and time.monotonic() > self.armed_until:
+                and not self._is_armed(began):
             if commands.find_wake(self.ears.local(audio, config), config.wake_word) is None:
                 return ""
         return self.ears.transcribe(audio, config,
                                     lambda m: self.say_system(m, "error"))
 
-    def _overheard(self, source, text):
+    def _is_armed(self, began=None):
+        """Was JARVIS waiting for a question when this speech began?"""
+        return (time.monotonic() if began is None else began) <= self.armed_until
+
+    def _chime(self):
+        if self.config.wake_chime:
+            try:
+                self.voice.play_chime()
+            except Exception:
+                logging.exception("could not play the listening sound")
+
+    def _wake_up(self, source):
+        """Play the listening sound, then treat the next sentence as the question."""
+        with self.lock:
+            if source is not self.wake_stop:
+                return
+            self.armed_until = 0.0
+            self.muted_until = time.monotonic() + 5  # do not record our own sound
+            self._set_state("listening")
+        self._chime()  # outside the lock: it takes a moment
+        with self.lock:
+            if source is not self.wake_stop or self.turn:
+                return
+            now = time.monotonic()
+            self.muted_until = now + 0.15
+            self.armed_until = now + LISTEN_SECONDS
+        timer = threading.Timer(LISTEN_SECONDS + 3, self._stop_waiting, [self.armed_until])
+        timer.daemon = True
+        timer.start()
+
+    def _stop_waiting(self, deadline):
+        """Nobody asked anything: go back to waiting for the wake word."""
+        with self.lock:
+            if self.armed_until == deadline and not self.turn and not self.ptt:
+                self.armed_until = 0.0
+                self._set_state("idle")
+
+    def _overheard(self, source, text, began=None):
         with self.lock:
             if source is not self.wake_stop or self.turn:
                 return
             rest = commands.find_wake(text, self.config.wake_word)
-            if rest == "":
-                self.armed_until = time.monotonic() + 10
-                self._speak_only(f"Yes, {self.config.user_title}?")
-                return
-            if rest is None:
-                if time.monotonic() > self.armed_until:
+            woken = rest is not None
+            if not woken:
+                if not self._is_armed(began):
                     return  # not talking to JARVIS
                 rest = text
             self.armed_until = 0.0
-            self.submit(rest)
+        if rest == "":  # just "Jarvis": make the sound and wait for the question
+            self._wake_up(source)
+            return
+        if woken:
+            self._chime()  # "Jarvis, what's the time" all in one go
+        with self.lock:
+            if source is self.wake_stop and not self.turn:
+                self.submit(rest)
 
     # ======================= other =======================
     def stop_all(self):
