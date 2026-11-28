@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self' data:; connect-src 'self'; object-src 'none'; form-action 'none'">
+<title>J.A.R.V.I.S.</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-state="idle" data-accent="cyan">
+<div class="fx-grid"></div>
+<div class="fx-scan"></div>
+
+<div id="app">
+  <header>
+    <div class="brand">
+      <h1 class="glitch" data-text="J.A.R.V.I.S.">J.A.R.V.I.S.</h1>
+      <span>PERSONAL COMMAND SYSTEM</span>
+    </div>
+    <div class="chips">
+      <div class="chip"><small>BRAIN</small><b id="chip-brain">-</b></div>
+      <div class="chip"><small>EARS</small><b id="chip-ears">-</b></div>
+      <div class="chip"><small>VOICE</small><b id="chip-voice">-</b></div>
+      <div class="chip"><small>BROWSER</small><b id="chip-browser">STANDBY</b></div>
+      <div class="chip"><small>TIME</small><b id="chip-clock">--:--</b></div>
+    </div>
+  </header>
+
+  <nav id="rail">
+    <button data-panel="home" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>Home</button>
+    <button data-panel="weather"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M9 2v1M3 8h1M4.800 3.800l.800.800M13.200 3.800l-.800.800M8 20h9a3.500 3.500 0 000-7 5 5 0 00-9.500 1A3 3 0 008 20z"/></svg>Weather</button>
+    <button data-panel="tasks"><svg viewBox="0 0 24 24"><path d="M4 6l2 2 3-3M4 13l2 2 3-3M12 7h8M12 14h8M5 20h15"/></svg>To-do<i id="badge-tasks"></i></button>
+    <button data-panel="calendar"><svg viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5"/></svg>Calendar</button>
+    <button data-panel="browser"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Web</button>
+    <button data-panel="notes"><svg viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM15 3v4h4M8 12h8M8 16h6"/></svg>Notes</button>
+    <button data-panel="timers"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg>Timers<i id="badge-timers"></i></button>
+    <button data-panel="settings" class="bottom"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>
+  </nav>
+
+  <main id="workspace">
+    <section class="panel active" id="p-home">
+      <div class="hero">
+        <div id="big-clock">--:--</div>
+        <div id="big-date"></div>
+        <div id="greeting"></div>
+      </div>
+      <div class="grid3">
+        <article class="card" data-open="weather"><h3 id="home-place">Weather</h3><div class="wx-mini"><span id="home-wx-icon"></span><b id="home-wx-temp">--&#176;</b></div><div id="home-wx-text" class="dim">Loading...</div></article>
+        <article class="card" data-open="calendar"><h3>Next up</h3><ul id="home-events" class="mini"></ul></article>
+        <article class="card" data-open="tasks"><h3>Open tasks</h3><ul id="home-tasks" class="mini"></ul></article>
+        <article class="card" data-open="timers"><h3>Timers</h3><ul id="home-timers" class="mini"></ul></article>
+      </div>
+      <article class="card">
+        <h3>Try saying</h3>
+        <div class="suggest">
+          <button>What's the weather?</button>
+          <button>Show my to do list</button>
+          <button>Open the calendar</button>
+          <button>Search for today's space news</button>
+          <button>Go to wikipedia.org</button>
+          <button>Set a timer for 5 minutes</button>
+          <button>Change the theme to violet</button>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel" id="p-weather">
+      <div class="row between">
+        <h2 id="wx-place">Weather</h2>
+        <button id="wx-refresh">&#8635; Refresh</button>
+      </div>
+      <p id="wx-status" class="dim">Loading...</p>
+      <div class="wx-now"><span id="wx-icon"></span><b id="wx-temp"></b><div><div id="wx-text"></div><div id="wx-feels" class="dim"></div></div></div>
+      <div id="wx-stats" class="grid3"></div>
+      <div id="wx-days"></div>
+      <small class="dim">Weather data by Open-Meteo.com (CC BY 4.0)</small>
+    </section>
+
+    <section class="panel" id="p-tasks">
+      <h2>To-do list</h2>
+      <form class="row" id="task-form">
+        <input name="text" placeholder="New task" maxlength="300" required class="grow">
+        <input name="due" type="date" title="Due date (optional)">
+        <button class="primary">Add</button>
+      </form>
+      <ul id="task-list" class="list"></ul>
+    </section>
+
+    <section class="panel" id="p-calendar">
+      <div class="row between">
+        <h2 id="cal-title">Calendar</h2>
+        <div class="row"><button id="cal-prev" title="Previous month">&#9664;</button><button id="cal-today">Today</button><button id="cal-next" title="Next month">&#9654;</button></div>
+      </div>
+      <div id="cal-grid"></div>
+      <article class="card">
+        <h3 id="cal-day"></h3>
+        <ul id="cal-events" class="list"></ul>
+        <form class="row" id="event-form">
+          <input name="title" placeholder="New event on this day" maxlength="300" required class="grow">
+          <input name="time" type="time" title="Time (optional)">
+          <button class="primary">Add</button>
+        </form>
+      </article>
+    </section>
+
+    <section class="panel" id="p-browser">
+      <form class="row" id="web-form">
+        <button type="button" data-web="back" title="Back">&#9664;</button>
+        <button type="button" data-web="forward" title="Forward">&#9654;</button>
+        <button type="button" data-web="reload" title="Reload">&#8635;</button>
+        <input id="web-address" class="grow" placeholder="Search or type a web address" autocomplete="off">
+        <button class="primary">Go</button>
+        <button type="button" data-web="close" title="Close browser and free memory">&#10005;</button>
+      </form>
+      <div id="web-stage">
+        <img id="web-view" alt="Web page" draggable="false" hidden>
+        <div id="web-empty"><div class="ring"></div><b>SANDBOX BROWSER</b><span>Isolated profile. Public internet only. Search above or ask JARVIS.</span></div>
+        <div id="web-busy" hidden>LOADING</div>
+      </div>
+      <form class="row" id="web-type">
+        <input id="web-text" class="grow" placeholder="Click a box on the page, then type here and press Enter">
+        <button class="primary">Type</button>
+        <button type="button" data-key="Enter">Enter</button>
+        <button type="button" data-key="Backspace">&#9003;</button>
+      </form>
+    </section>
+
+    <section class="panel" id="p-notes">
+      <h2>Notes</h2>
+      <form class="row" id="note-form">
+        <textarea name="text" placeholder="New note" rows="3" maxlength="5000" required class="grow"></textarea>
+        <button class="primary">Save</button>
+      </form>
+      <div id="note-list"></div>
+    </section>
+
+    <section class="panel" id="p-timers">
+      <h2>Timers</h2>
+      <form class="row" id="timer-form">
+        <input name="minutes" type="number" min="0.1" max="1440" step="0.1" value="5" required>
+        <span class="dim">minutes</span>
+        <input name="label" placeholder="Label (optional)" maxlength="80" class="grow">
+        <button class="primary">Start</button>
+      </form>
+      <div id="timer-list"></div>
+    </section>
+
+    <section class="panel" id="p-settings">
+      <h2>Settings</h2>
+      <form id="settings-form" autocomplete="off">
+        <div id="settings-fields"></div>
+        <div class="savebar">
+          <span id="settings-status" class="dim"></span>
+          <button type="button" id="test-voice">Save &amp; test voice</button>
+          <button class="primary">Save settings</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <aside id="comms">
+    <div class="core">
+      <canvas id="reactor"></canvas>
+      <div id="state-label">ONLINE</div>
+    </div>
+    <div id="log" aria-live="polite"></div>
+    <form class="row" id="say">
+      <input id="say-input" class="grow" placeholder="Ask JARVIS..." autocomplete="off">
+      <button class="primary">Send</button>
+    </form>
+    <div class="row controls">
+      <button id="talk" class="big">Talk <kbd>F2</kbd></button>
+      <button id="stop">Stop <kbd>Esc</kbd></button>
+      <label class="switch" title="Listen all the time for the wake word"><input type="checkbox" id="wake"><i></i>Wake word</label>
+    </div>
+  </aside>
+</div>
+
+<div id="modal" hidden>
+  <div class="card">
+    <h3>Permission needed</h3>
+    <p id="modal-text"></p>
+    <div class="row end"><button id="modal-no">No</button><button id="modal-yes" class="primary">Allow</button></div>
+  </div>
+</div>
+<div id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

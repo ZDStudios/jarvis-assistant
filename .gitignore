@@ -1,0 +1,17 @@
+# build output and downloaded libraries
+.venv/
+build/
+dist/
+dist-*/
+*.spec
+__pycache__/
+*.pyc
+vendor/node_modules/
+
+# personal settings, keys and data must never be committed
+config.json
+config.json.bad
+data.json
+.env
+*.env
+*.log
