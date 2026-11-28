@@ -235,6 +235,8 @@ async function web(action, args) {
 // ------------------------------------------------------------ settings
 const GROUPS = [
   ["AI brain", [
+    ["parallel_brains", "Ask Groq and Ollama together", "check"],
+    ["groq_wait", "Seconds to wait for Groq", "number"],
     ["llm_provider", "Run the AI with", "select", [["ollama", "Ollama - on this PC"], ["groq", "Groq - online API"]]],
     ["model", "Ollama model", "text", ["qwen3:8b", "qwen3:4b", "qwen3:1.7b"]],
     ["ollama_url", "Ollama address", "text"],
@@ -321,6 +323,8 @@ function control(name, label, type, options) {
 function renderSettings() {
   $("#settings-fields").replaceChildren(...GROUPS.map(([title, fields]) => {
     const set = el("fieldset", {}, el("legend", { textContent: title }), ...fields.map(f => control(...f)));
+    if (title === "AI brain")
+      set.append(el("p", { className: "hint", textContent: "Together (with a Groq key): every request goes to both at once. Groq's answer is used, and Ollama's if Groq fails; \"Run the AI with\" is then ignored. Your messages are sent to Groq, and Ollama needs its usual RAM. Turn this off to use only the one chosen below." }));
     if (title === "Listening")
       set.append(el("p", { className: "hint", textContent: "With Groq, your recorded speech is sent to Groq. With Wake word on, the local model (if downloaded) listens for the wake word first; without it, everything the mic picks up is sent." }));
     if (title === "API keys")
@@ -371,7 +375,9 @@ function applySettings() {
   const s = data.settings;
   document.body.dataset.accent = s.accent;
   document.body.classList.toggle("calm", !s.ui_effects);
-  $("#chip-brain").textContent = s.llm_provider === "groq" ? "GROQ " + s.groq_model.split("/").pop() : s.model;
+  const both = s.parallel_brains && (s.groq_key_saved || s.llm_provider === "groq");
+  $("#chip-brain").textContent = both ? "GROQ + OLLAMA"
+    : s.llm_provider === "groq" ? "GROQ " + s.groq_model.split("/").pop() : s.model;
   $("#chip-voice").textContent = { fish: "FISH AUDIO", piper: "PIPER (LOCAL)", elevenlabs: "ELEVENLABS", cartesia: "CARTESIA", off: "MUTED" }[s.tts_engine];
   $("#chip-ears").textContent = s.stt_engine !== "groq" ? "LOCAL " + s.whisper_model
     : s.groq_stt_model.endsWith("turbo") ? "GROQ V3 TURBO" : "GROQ LARGE V3";

@@ -1,7 +1,11 @@
 """The AI model: local Ollama or the Groq cloud API, with tool calling."""
 import datetime
 import json
+import logging
+import queue
 import re
+import threading
+import time
 from typing import NamedTuple
 
 import requests
@@ -84,9 +88,11 @@ class OllamaClient:
 
     def stream(self, config, messages, tools, cancel):
         """Yield text pieces and ToolCall objects as they arrive."""
+        if cancel.is_set():
+            return
         payload = {
             "model": config.model,
-            "messages": messages,
+            "messages": self.convert(messages),
             "stream": True,
             "think": False,  # Qwen 3 reasoning mode is far too slow for voice chat
             "keep_alive": config.keep_alive,
@@ -124,13 +130,19 @@ class OllamaClient:
             raise LLMError(f"Ollama request failed: {error}") from error
 
     @staticmethod
-    def assistant_message(text, calls):
-        return {"role": "assistant", "content": text, "tool_calls": [
-            {"function": {"name": c.name, "arguments": c.args}} for c in calls]}
-
-    @staticmethod
-    def tool_message(call, result):
-        return {"role": "tool", "tool_name": call.name, "content": result}
+    def convert(messages):
+        """The app's message list in Ollama's format."""
+        converted = []
+        for message in messages:
+            if message.get("calls"):
+                message = {"role": "assistant", "content": message["content"], "tool_calls": [
+                    {"function": {"name": c.name, "arguments": c.args}}
+                    for c in message["calls"]]}
+            elif message["role"] == "tool":
+                message = {"role": "tool", "tool_name": message["call"].name,
+                           "content": message["content"]}
+            converted.append(message)
+        return converted
 
     def unload(self, config):
         """Free the model's RAM."""
@@ -188,7 +200,7 @@ class GroqClient:
 
     def stream(self, config, messages, tools, cancel):
         model = config.groq_model
-        payload = {"model": model, "messages": messages, "stream": True}
+        payload = {"model": model, "messages": self.convert(messages), "stream": True}
         if tools:
             payload["tools"] = tools
         if model.startswith("openai/gpt-oss"):
@@ -233,14 +245,20 @@ class GroqClient:
             yield ToolCall(slot["id"] or f"call{index}", slot["name"], _arguments(slot["args"]))
 
     @staticmethod
-    def assistant_message(text, calls):
-        return {"role": "assistant", "content": text, "tool_calls": [
-            {"id": c.id, "type": "function",
-             "function": {"name": c.name, "arguments": json.dumps(c.args)}} for c in calls]}
-
-    @staticmethod
-    def tool_message(call, result):
-        return {"role": "tool", "tool_call_id": call.id, "content": result}
+    def convert(messages):
+        """The app's message list in Groq's (OpenAI style) format."""
+        converted = []
+        for message in messages:
+            if message.get("calls"):
+                message = {"role": "assistant", "content": message["content"], "tool_calls": [
+                    {"id": c.id, "type": "function",
+                     "function": {"name": c.name, "arguments": json.dumps(c.args)}}
+                    for c in message["calls"]]}
+            elif message["role"] == "tool":
+                message = {"role": "tool", "tool_call_id": message["call"].id,
+                           "content": message["content"]}
+            converted.append(message)
+        return converted
 
     @staticmethod
     def _explain(config, response):
@@ -250,6 +268,88 @@ class GroqClient:
         if response.status_code == 429:
             return f"Groq rate limit reached. Wait a moment and try again. {message}"
         return f"Groq error {response.status_code}: {message}"
+
+
+class _Runner:
+    """One model answering in its own thread. Everything it says is kept in a queue."""
+
+    def __init__(self, client, config, messages, tools):
+        self.stop = threading.Event()
+        self.output = queue.Queue()
+        self.answering = threading.Event()  # set once it has produced something
+        messages = [dict(m) for m in messages]  # the caller may change its own list
+        threading.Thread(target=self._work, args=(client, config, messages, tools),
+                         daemon=True).start()
+
+    def _work(self, client, config, messages, tools):
+        try:
+            for item in client.stream(config, messages, tools, self.stop):
+                self.output.put(("item", item))
+                self.answering.set()
+            self.output.put(("done", None))
+        except LLMError as error:
+            self.output.put(("error", str(error)))
+        except Exception as error:
+            logging.exception("model thread failed")
+            self.output.put(("error", str(error)))
+
+
+class RaceClient:
+    """Ask Groq and Ollama at the same moment and use Groq's answer.
+
+    Ollama's answer is used instead if Groq reports an error, replies with nothing, or
+    has not started within config.groq_wait seconds while Ollama already has.
+    The backup is already working by then, so no time is lost waiting for the failure.
+    Only the chosen model's tool requests are ever carried out.
+    """
+
+    name = "both"
+
+    def __init__(self, primary, backup, notify=lambda message: None):
+        self.primary, self.backup, self.notify = primary, backup, notify
+
+    def stream(self, config, messages, tools, cancel):
+        if cancel.is_set():
+            return
+        main = _Runner(self.primary, config, messages, tools)
+        spare = _Runner(self.backup, config, messages, tools)
+        current, main_problem = main, None
+        calls, spoke = [], False
+        deadline = time.monotonic() + config.groq_wait
+        try:
+            while not cancel.is_set():
+                problem = None
+                if current is main and not main.answering.is_set() \
+                        and spare.answering.is_set() and time.monotonic() > deadline:
+                    problem = f"No answer within {config.groq_wait:g} seconds."
+                else:
+                    try:
+                        kind, value = current.output.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    if kind == "item":
+                        if isinstance(value, ToolCall):
+                            calls.append(value)  # held until the whole answer arrived
+                        else:
+                            spoke = spoke or bool(value.strip())
+                            yield value
+                        continue
+                    if kind == "done" and (spoke or calls):
+                        yield from calls
+                        return
+                    problem = value or "It sent an empty reply."
+                if current is spare:
+                    raise LLMError(f"Both AI models failed. Groq: {main_problem} "
+                                   f"Ollama: {problem}")
+                main.stop.set()
+                current, main_problem = spare, problem
+                self.notify(f"Groq could not answer, so Ollama is answering. {problem}")
+                if spoke:
+                    yield "\n"
+                calls, spoke = [], False
+        finally:
+            main.stop.set()
+            spare.stop.set()
 
 
 def run_agent(client, config, history, tools, execute, cancel, on_text):
@@ -277,14 +377,17 @@ def run_agent(client, config, history, tools, execute, cancel, on_text):
             return
         if said:
             on_text("\n")
-        messages.append(client.assistant_message("".join(said), calls))
+        # unique ids, because different models may answer different rounds
+        calls = [c._replace(id=f"call_{step}_{i}") for i, c in enumerate(calls)]
+        messages.append({"role": "assistant", "content": "".join(said), "calls": calls})
         for message in messages:  # keep old web pages from filling the memory
             if message["role"] == "tool" and len(message["content"]) > 900:
                 message["content"] = message["content"][:700] + " [older result shortened]"
         for call in calls:
             if cancel.is_set():
                 return
-            messages.append(client.tool_message(call, execute(call.name, call.args)))
+            messages.append({"role": "tool", "call": call,
+                             "content": execute(call.name, call.args)})
 
 
 class BlockFilter:

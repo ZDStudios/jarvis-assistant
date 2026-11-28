@@ -175,8 +175,8 @@ class Controller:
             if not self._save():
                 self.config = old
                 return {"ok": False, "error": "Could not write the settings file."}
-            if self.used_local_model and (old.model, old.llm_provider) != \
-                    (new.model, new.llm_provider):
+            if self.used_local_model and (old.model, old.llm_provider, old.parallel_brains) \
+                    != (new.model, new.llm_provider, new.parallel_brains):
                 threading.Thread(target=self.ollama.unload, args=(old,), daemon=True).start()
             if old.browser_path != new.browser_path:
                 threading.Thread(target=self.browser.close, daemon=True).start()
@@ -299,7 +299,15 @@ class Controller:
                 self.say_system(message)
 
     # ======================= conversation =======================
+    @staticmethod
+    def _both(config):
+        """Ask both models? Pointless without a Groq key if Ollama was chosen anyway."""
+        return config.parallel_brains and bool(config.api_key("groq")
+                                               or config.llm_provider == "groq")
+
     def _client(self, config):
+        if self._both(config):
+            return brain.RaceClient(self.groq, self.ollama, self.say_system)
         return self.groq if config.llm_provider == "groq" else self.ollama
 
     def submit(self, text):
@@ -326,7 +334,7 @@ class Controller:
             self.history.append({"role": "user", "content": text})
             del self.history[:-HISTORY_LIMIT]
             turn.model = True
-            if config.llm_provider == "ollama":
+            if config.llm_provider == "ollama" or self._both(config):
                 self.used_local_model = True
             threading.Thread(target=self._think,
                              args=(turn, config, copy.deepcopy(self.history)),
@@ -608,11 +616,25 @@ class Controller:
         config = copy.deepcopy(self.config)
 
         def work():
-            problem = self._client(config).problem(config)
+            if self._both(config):
+                groq, ollama = self.groq.problem(config), self.ollama.problem(config)
+                if not groq and not ollama:
+                    self.say_system(f"Brain connected: {config.groq_model} (Groq), with "
+                                    f"{config.model} (Ollama) as backup.")
+                elif not groq:
+                    self.say_system(f"Brain connected: {config.groq_model} (Groq). No Ollama "
+                                    f"backup right now. {ollama}")
+                elif not ollama:
+                    self.say_system(f"{groq} Ollama will answer instead.", "error")
+                else:
+                    self.say_system(f"Groq: {groq} Ollama: {ollama}", "error")
+                return
+            use_groq = config.llm_provider == "groq"
+            problem = (self.groq if use_groq else self.ollama).problem(config)
             if problem:
                 self.say_system(problem, "error")
             else:
-                model = config.groq_model if config.llm_provider == "groq" else config.model
+                model = config.groq_model if use_groq else config.model
                 self.say_system(f"Brain connected: {model} ({config.llm_provider}).")
 
         threading.Thread(target=work, daemon=True).start()

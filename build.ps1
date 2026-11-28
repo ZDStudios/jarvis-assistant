@@ -1,7 +1,9 @@
-# Rebuild Jarvis.exe from the source code (only needed if you change the code).
+# Build JARVIS from the source code.
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1
+# Result: dist\Jarvis.exe, one file that you can copy to another PC.
+# Add -Folder for a folder build instead, which starts faster.
 # Close JARVIS first, or build somewhere else with  -Dist <folder>
-param([string]$Dist = "dist")
+param([string]$Dist = "dist", [switch]$Folder)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -31,11 +33,16 @@ if (-not (Test-Path $agent)) {
 & $python -m unittest discover -s tests
 Assert-Ok "Tests"
 
-& $python -m PyInstaller --noconfirm --clean --windowed --name Jarvis --distpath $Dist `
+$layout = if ($Folder) { "--onedir" } else { "--onefile" }
+& $python -m PyInstaller --noconfirm --clean --windowed $layout --name Jarvis --distpath $Dist `
     --icon assets\jarvis.ico --add-data "web;web" --add-binary "$agent;bin" `
     --collect-data piper --collect-data faster_whisper --collect-all ctranslate2 `
     --hidden-import piper.espeakbridge --exclude-module tkinter main.py
 Assert-Ok "PyInstaller"
 
-Copy-Item setup.ps1, README.md "$Dist\Jarvis\"
-Write-Host "`nBuilt: $Dist\Jarvis\Jarvis.exe (keep the whole Jarvis folder together)"
+if ($Folder) {
+    Copy-Item setup.ps1, README.md "$Dist\Jarvis\"
+    Write-Host "`nBuilt: $Dist\Jarvis\Jarvis.exe (keep the whole Jarvis folder together)"
+} else {
+    Write-Host "`nBuilt: $Dist\Jarvis.exe (one file: copy it anywhere)"
+}

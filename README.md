@@ -25,7 +25,22 @@
 
 ---
 
-## Setup for beginners
+## Quick start: download the app
+
+No tools or commands needed.
+
+1. Download **Jarvis.exe** from the
+   [latest release](https://github.com/ZDStudios/jarvis-assistant/releases/latest).
+2. Double click it. It takes a few seconds to open, because it unpacks itself each time.
+   The exe is unsigned, so Windows may warn you: *More info* > *Run anyway*.
+3. Add your own keys (see [Step 5](#step-5-add-your-keys)).
+
+It is one file, so you can copy it to any 64 bit Windows 10 or 11 PC with Microsoft Edge.
+Windows 11 has everything else built in. An older Windows 10 PC may need the free
+[WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+Your keys, to-do list and settings stay on each PC and are **not** inside the exe.
+
+## Setup for beginners (build it yourself)
 
 You need Windows 10 or 11 (64 bit) with Microsoft Edge, a microphone, speakers, about
 3 GB of free disk space and an internet connection. It takes about 15 minutes.
@@ -71,12 +86,11 @@ starts with `Built:`.
 ### Step 4: Start it
 
 ```powershell
-.\dist\Jarvis\Jarvis.exe
+.\dist\Jarvis.exe
 ```
 
-Your app is in `dist\Jarvis`. Keep `Jarvis.exe` together with the `_internal` folder.
-For a desktop shortcut, right click `Jarvis.exe` > *Show more options* > *Send to* >
-*Desktop (create shortcut)*.
+Your app is the single file `dist\Jarvis.exe`. Copy it wherever you like. (Adding
+`-Folder` to the build command makes a folder version that starts faster.)
 
 ### Step 5: Add your keys
 
@@ -85,7 +99,8 @@ For a desktop shortcut, right click `Jarvis.exe` > *Show more options* > *Send t
 2. **Fish Audio** (voice): sign up at https://fish.audio and create an API key.
 3. In JARVIS open **Settings**:
    - paste the keys under **API keys**
-   - set **Run the AI with** to **Groq**
+   - set **Run the AI with** to **Groq** (if you do not use Ollama, also untick
+     **Ask Groq and Ollama together**)
    - set **Speech-to-text** to **Groq**
    - press **Save & test voice**
 
@@ -115,8 +130,27 @@ winget install -e --id Ollama.Ollama
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-Then choose **Ollama**, **Whisper on this PC** and **Piper** in Settings. On a small PC
-use `setup.ps1 -Model qwen3:4b -Whisper tiny.en` and select those names in Settings.
+To stay on your PC, choose **Ollama**, **Whisper on this PC** and **Piper** in Settings
+and untick **Ask Groq and Ollama together**. On a small PC use
+`setup.ps1 -Model qwen3:4b -Whisper tiny.en` and select those names in Settings.
+
+If you downloaded only the exe, get `setup.ps1` from this page for the local speech models.
+
+## Backup brain: Groq and Ollama together
+
+**Ask Groq and Ollama together** is on by default. When you have a Groq key, every request
+goes to both at the same moment:
+
+- **Groq's answer is used.** The Ollama request is then cancelled.
+- If Groq reports an error, sends nothing, or has not started within
+  *Seconds to wait for Groq* (default 10) while Ollama has, **Ollama's answer is used**.
+  Ollama is already working, so you do not wait for it to start from scratch.
+- Only the chosen answer can change anything in the app, so nothing happens twice.
+- Without Ollama installed, Groq simply works alone.
+
+Costs to know about: Ollama loads its model into RAM (about 6 GB for `qwen3:8b`) even
+when Groq answers, and your messages go to Groq even if *Run the AI with* says Ollama.
+Untick the setting to use just one. Without a Groq key, Ollama is used on its own.
 
 ## Using it
 
@@ -155,7 +189,8 @@ Perth, Western Australia (-31.9523, 115.8613).
   pages) are sent to Groq. With Groq speech to text, your recorded speech is sent to Groq.
 - With an online voice, the reply text is sent to that company.
 - The weather request sends your chosen coordinates to Open-Meteo.
-- With **Ollama + local Whisper + Piper** your conversations stay on your PC.
+- With **Ollama + local Whisper + Piper**, and **Ask Groq and Ollama together** switched
+  off, your conversations stay on your PC.
 - **Wake word with Groq:** if the local speech model is downloaded, "Jarvis" is detected
   on your PC first. If it is not, **everything the microphone picks up is sent to Groq**
   while Wake word is on.
@@ -211,9 +246,13 @@ Run the tests after building with `.\.venv\Scripts\python.exe -m unittest discov
 
 ## Credits and licences
 
+This project is free software under the **GNU General Public License v3.0**: see
+[LICENSE](LICENSE). Software bundled in the exe is listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 - Weather data by [Open-Meteo.com](https://open-meteo.com), CC BY 4.0. Its free service
   is for non-commercial use.
 - [agent-browser](https://github.com/vercel-labs/agent-browser) by Vercel Labs, Apache-2.0.
-- [Piper](https://github.com/OHF-Voice/piper1-gpl) is GPL-3.0. Check its terms before
-  sharing a built app.
+- [Piper](https://github.com/OHF-Voice/piper1-gpl) is GPL-3.0. If you share a built app,
+  the GPL requires you to offer its source code too.
 - This is a fan project. It is not affiliated with or endorsed by Marvel.

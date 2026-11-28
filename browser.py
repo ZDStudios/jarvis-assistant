@@ -4,6 +4,8 @@ It runs headless Microsoft Edge (or Chrome) with a throwaway profile: no saved
 logins, no access to local files, and public internet only (see netguard.py).
 """
 import base64
+import contextlib
+import ctypes
 import ipaddress
 import json
 import logging
@@ -63,13 +65,54 @@ def looks_like_address(text: str) -> bool:
                              r"[\w-]+(\.[\w-]+)*\.[a-z]{2,}(:\d+)?(/\S*)?)", text.strip()))
 
 
+def stable_copy(source: Path) -> Path:
+    """Copy the browser helper out of the app's temporary folder.
+
+    A one file exe unpacks itself into a temporary folder and deletes it on exit. The
+    helper runs in the background, so running it from there would stop that clean up.
+    """
+    size = source.stat().st_size
+    target = settings.APP_DIR / "bin" / f"agent-browser-{size}.exe"
+    if not target.exists() or target.stat().st_size != size:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_suffix(".part")
+        shutil.copyfile(source, partial)
+        partial.replace(target)
+    return target
+
+
 def find_cli():
     here = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
-    for path in (here / "bin" / EXE,
-                 here / "vendor/node_modules/@agent-browser/cli-win32-x64-msvc/bin" / EXE):
-        if path.exists():
-            return str(path)
-    return shutil.which(EXE)
+    bundled = here / "bin" / EXE
+    if bundled.exists():
+        return str(stable_copy(bundled) if getattr(sys, "frozen", False) else bundled)
+    vendor = here / "vendor/node_modules/@agent-browser/cli-win32-x64-msvc/bin" / EXE
+    return str(vendor) if vendor.exists() else shutil.which(EXE)
+
+
+def outside_bundle(env: dict, bundle: str) -> dict:
+    """env without PATH entries that point into the app's unpacked files."""
+    root = os.path.normcase(os.path.abspath(bundle))
+    for key in [k for k in env if k.upper() == "PATH"]:
+        env[key] = os.pathsep.join(
+            p for p in env[key].split(os.pathsep)
+            if not os.path.normcase(os.path.abspath(p or ".")).startswith(root))
+    return env
+
+
+@contextlib.contextmanager
+def normal_dll_search():
+    """Programs started here must not load (and lock) libraries from the unpacked app."""
+    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    if not bundle:
+        yield
+        return
+    kernel = ctypes.windll.kernel32
+    kernel.SetDllDirectoryW(None)
+    try:
+        yield
+    finally:
+        kernel.SetDllDirectoryW(bundle)
 
 
 def find_chromium(preferred: str = ""):
@@ -124,14 +167,17 @@ class Browser:
                if not k.upper().startswith("AGENT_BROWSER_")
                and not k.upper().endswith("_PROXY")
                and k.upper() != "__COMPAT_LAYER"}
+        if getattr(sys, "frozen", False):
+            env = outside_bundle(env, getattr(sys, "_MEIPASS", ""))
         self.started = True
         # Files, not pipes: the background browser process would keep a pipe open.
         with tempfile.TemporaryFile() as out:
             try:
-                subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
-                               stderr=subprocess.STDOUT, timeout=timeout, env=env,
-                               cwd=settings.SANDBOX_DIR,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                with normal_dll_search():
+                    subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
+                                   stderr=subprocess.STDOUT, timeout=timeout, env=env,
+                                   cwd=settings.SANDBOX_DIR,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired:
                 raise BrowserError("The web page took too long.") from None
             except OSError as error:

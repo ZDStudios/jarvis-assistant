@@ -125,7 +125,8 @@ class BrainTests(Base):
         calls, text = self.agent(brain.GroqClient(self.url), config)
         self.assertEqual(calls, [("add_task", {"text": "buy milk"})])
         self.assertEqual(text, "Added it.")
-        self.assertEqual(FakeAI.seen[1]["messages"][-1]["tool_call_id"], "abc")
+        asked, answered = FakeAI.seen[1]["messages"][-2:]
+        self.assertEqual(asked["tool_calls"][0]["id"], answered["tool_call_id"])
         self.assertFalse(FakeAI.seen[0]["include_reasoning"])
 
     def test_problems_are_explained(self):
@@ -152,6 +153,105 @@ class BrainTests(Base):
         self.assertEqual(got + s.flush(), ["Dr. Smith paid 3.50 today.", "Really?", "Yes"])
         self.assertEqual(brain.clean_for_speech("**Hi** [there](http://x.y) \U0001F600"),
                          "Hi there")
+
+
+class ScriptedModel:
+    """Stands in for Groq or Ollama: waits, says some things, then maybe fails."""
+
+    def __init__(self, items=(), delay=0.0, error=None):
+        self.items, self.delay, self.error = list(items), delay, error
+        self.started, self.stopped = threading.Event(), threading.Event()
+
+    def stream(self, config, messages, tools, cancel):
+        self.started.set()
+        if cancel.wait(self.delay):
+            self.stopped.set()
+            return
+        yield from self.items
+        if self.error:
+            raise brain.LLMError(self.error)
+
+
+class RaceTests(Base):
+    def ask(self, groq, ollama, wait=10):
+        notices = []
+        race = brain.RaceClient(groq, ollama, notices.append)
+        config = settings.Config(groq_wait=wait)
+        out = list(race.stream(config, [], None, threading.Event()))
+        return out, notices
+
+    def test_both_start_together_and_groq_wins(self):
+        groq, ollama = ScriptedModel(["from groq"], delay=0.3), ScriptedModel(["local"], 5)
+        started = time.time()
+        timer = threading.Timer(0.15, lambda: self.assertTrue(
+            groq.started.is_set() and ollama.started.is_set()))
+        timer.start()
+        out, notices = self.ask(groq, ollama)
+        self.assertEqual((out, notices), (["from groq"], []))
+        self.assertTrue(ollama.stopped.wait(2), "the unused model kept running")
+        self.assertLess(time.time() - started, 3)
+
+    def test_groq_wins_even_if_ollama_is_quicker(self):
+        out, _ = self.ask(ScriptedModel(["groq"], 0.4), ScriptedModel(["local"], 0.0))
+        self.assertEqual(out, ["groq"])
+
+    def test_error_uses_the_backup_already_running(self):
+        groq = ScriptedModel(delay=0.4, error="rate limit")
+        ollama = ScriptedModel(["local answer"], delay=0.4)
+        started = time.time()
+        out, notices = self.ask(groq, ollama)
+        self.assertEqual(out, ["local answer"])
+        self.assertIn("rate limit", notices[0])
+        self.assertLess(time.time() - started, 0.75, "the backup was not run in parallel")
+
+    def test_empty_slow_or_cut_off_groq(self):
+        out, _ = self.ask(ScriptedModel(), ScriptedModel(["local"]))
+        self.assertEqual(out, ["local"])
+        slow = ScriptedModel(["late"], delay=30)
+        out, notices = self.ask(slow, ScriptedModel(["local"]), wait=0.3)
+        self.assertEqual(out, ["local"])
+        self.assertIn("No answer within", notices[0])
+        self.assertTrue(slow.stopped.wait(2))
+        out, _ = self.ask(ScriptedModel(["Half an"], error="lost"), ScriptedModel(["Whole."]))
+        self.assertEqual(out, ["Half an", "\n", "Whole."])
+
+    def test_slow_groq_is_kept_if_backup_has_nothing(self):
+        out, _ = self.ask(ScriptedModel(["groq"], 0.6), ScriptedModel(error="no ollama"),
+                          wait=0.2)
+        self.assertEqual(out, ["groq"])
+
+    def test_both_fail(self):
+        with self.assertRaisesRegex(brain.LLMError, "(?s)Groq: a.*Ollama: b"):
+            self.ask(ScriptedModel(error="a"), ScriptedModel(error="b"))
+
+    def test_only_the_chosen_models_tools_run(self):
+        call = brain.ToolCall("x", "add_task", {"text": "once"})
+        # Groq asks for a tool and then fails: that request must not be carried out
+        out, _ = self.ask(ScriptedModel([call], error="broke"), ScriptedModel(["safe"]))
+        self.assertEqual(out, ["safe"])
+        out, _ = self.ask(ScriptedModel([call], 0.2), ScriptedModel([call._replace(id="y")]))
+        self.assertEqual(out, [call])
+
+    def test_full_request_with_real_clients(self):
+        """Groq rejects the key, so the (fake) Ollama server answers and uses a tool."""
+        used, said, notices = [], [], []
+        race = brain.RaceClient(brain.GroqClient(self.url), brain.OllamaClient(),
+                                notices.append)
+        config = settings.Config(ollama_url=self.url, groq_key="bad")
+        brain.run_agent(race, config, [{"role": "user", "content": "add milk"}], tools.SCHEMA,
+                        lambda name, args: used.append(name) or "done",
+                        threading.Event(), said.append)
+        self.assertEqual((used, "".join(said)), (["add_task"], "Added it."))
+        self.assertIn("rejected", notices[0])
+
+    def test_when_it_is_used(self):
+        both = controller.Controller._both
+        self.assertTrue(settings.Config().parallel_brains)  # on by default
+        self.assertTrue(both(settings.Config(groq_key="k")))
+        self.assertTrue(both(settings.Config(llm_provider="groq")))
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+            self.assertFalse(both(settings.Config()))  # Ollama only, no key
+        self.assertFalse(both(settings.Config(groq_key="k", parallel_brains=False)))
 
 
 class CommandTests(unittest.TestCase):
@@ -225,6 +325,18 @@ class SandboxTests(unittest.TestCase):
         arguments = seen["command"][seen["command"].index("--args") + 1]
         self.assertIn("--edge-skip-compat-layer-relaunch", arguments.split(","))
         self.assertNotIn("--no-sandbox", arguments)
+
+    def test_one_file_exe_helpers(self):
+        source = Path(TEMP.name) / "bundle" / "agent-browser.exe"
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(b"MZ helper")
+        copy = browser.stable_copy(source)
+        self.assertNotEqual(copy.parent, source.parent)
+        self.assertEqual(copy.read_bytes(), b"MZ helper")
+        self.assertEqual(browser.stable_copy(source), copy)
+        env = {"Path": os.pathsep.join([str(source.parent / "bin"), str(Path.home())])}
+        self.assertEqual(browser.outside_bundle(env, str(source.parent))["Path"],
+                         str(Path.home()))
 
     def test_address_or_search(self):
         for text in ("wikipedia.org", "file:///C:/x", "http://a.com", "127.0.0.1:80",
@@ -566,9 +678,9 @@ class ControllerTests(Base):
         self.assertFalse(self.c.confirm("again?", timeout=0.1))
 
     def test_save_settings(self):
+        self.c.groq.base_url = self.url  # never call the real service from a test
         self.assertTrue(self.c.save_settings({"groq_key": "k1", "llm_provider": "groq",
                                               "accent": "red"})["ok"])
-        self.c.groq.base_url = self.url
         saved = settings.load()
         self.assertEqual((saved.groq_key, saved.llm_provider, saved.accent),
                          ("k1", "groq", "red"))

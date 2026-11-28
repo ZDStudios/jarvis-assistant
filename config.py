@@ -32,12 +32,15 @@ CHOICES = {
     "accent": ("cyan", "green", "amber", "red", "violet"),
 }
 LIMITS = {"num_ctx": (2048, 40960), "mic_threshold": (0.001, 0.5),
-          "weather_lat": (-90, 90), "weather_lon": (-180, 180)}
+          "weather_lat": (-90, 90), "weather_lon": (-180, 180), "groq_wait": (2, 60)}
 
 
 @dataclass
 class Config:
-    # Brain
+    # Brain. With parallel_brains on, each request goes to Groq and Ollama together;
+    # Groq's answer is used and Ollama's is the backup.
+    parallel_brains: bool = True
+    groq_wait: float = 10.0
     llm_provider: str = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3:8b"
